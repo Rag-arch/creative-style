@@ -1880,7 +1880,7 @@ function renderQuestion() {
 
         let videoEl = null;
         if (isVideoFile(itemData.img)) {
-            gridItem.innerHTML = `<video src="${itemData.img}" loop playsinline data-index="${itemIndex}"></video>`;
+            gridItem.innerHTML = `<video src="${itemData.img}" playsinline data-index="${itemIndex}"></video>`;
             videoEl = gridItem.querySelector('video');
         } else {
             gridItem.innerHTML = `<img src="${itemData.img}" alt="${itemData.label}" draggable="false">`;
