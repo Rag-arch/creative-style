@@ -504,6 +504,24 @@
             box-shadow: 0 0 6px #ffd700;
             animation: pulseAudio 1.2s infinite;
         }
+        .audio-btn.loading {
+            background: rgba(184, 134, 11, 0.85);
+            border-color: #ffffff;
+            font-size: 0;
+        }
+        .audio-btn.loading::after {
+            content: '';
+            width: 12px;
+            height: 12px;
+            border: 2px solid rgba(255, 255, 255, 0.35);
+            border-top-color: #ffffff;
+            border-radius: 50%;
+            animation: spinBtn 0.7s linear infinite;
+        }
+        @keyframes spinBtn {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
         @keyframes pulseAudio {
             0% { transform: scale(1); }
             50% { transform: scale(1.12); }
@@ -1157,12 +1175,17 @@ let currentVideoBtn = null;
 let currentRouteType = 'visual'; // 'visual', 'time'
 let activeDisplayTarget = 'visual'; // 'visual', 'time'
 let advanceTimer = null;
+let videoWarmupCancelToken = null;
 
 // 全35問に対する回答を保存する配列（インデックス 0～34）
 let globalUserAnswers = new Array(35);
 
 // 静止画プリロードキャッシュ（動画は除外）
 const preloadedImages = new Set();
+
+// 現質問の動画ウォームアップ用キャッシュ（<video>再利用＋先読み）
+const videoElementCache = new Map();
+const preloadedVideoLinks = new Set();
 
 function isVideoFile(url) {
     if (!url) return false;
@@ -1192,24 +1215,105 @@ function preloadNextQuestionImages(nextIdx) {
     });
 }
 
+// <video> を取得または作成（再利用で再生開始を高速化）
+function getOrCreateCachedVideo(videoSrc) {
+    let videoEl = videoElementCache.get(videoSrc);
+    if (!videoEl) {
+        videoEl = document.createElement('video');
+        videoEl.className = 'lazy-video';
+        videoEl.playsInline = true;
+        videoEl.setAttribute('playsinline', '');
+        videoEl.preload = 'auto';
+        videoEl.muted = true;
+        videoEl.src = videoSrc;
+        videoElementCache.set(videoSrc, videoEl);
+    }
+    return videoEl;
+}
+
+function cancelVideoWarmup() {
+    if (videoWarmupCancelToken !== null) {
+        if ('cancelIdleCallback' in window && videoWarmupCancelToken.type === 'idle') {
+            window.cancelIdleCallback(videoWarmupCancelToken.id);
+        } else {
+            clearTimeout(videoWarmupCancelToken.id);
+        }
+        videoWarmupCancelToken = null;
+    }
+}
+
+// 現在表示中の質問にある動画だけを、画面描画後にアイドル状態で軽く先読みする
+function warmUpCurrentQuestionVideos(qData) {
+    cancelVideoWarmup();
+    if (!qData || !Array.isArray(qData.items)) return;
+
+    const videoSources = [];
+    qData.items.forEach(itemData => {
+        const vSrc = itemData.video || (isVideoFile(itemData.img) ? itemData.img : null);
+        if (vSrc && !videoSources.includes(vSrc)) {
+            videoSources.push(vSrc);
+        }
+    });
+    if (videoSources.length === 0) return;
+
+    const runWarmup = () => {
+        videoSources.forEach(vSrc => {
+            if (!preloadedVideoLinks.has(vSrc)) {
+                preloadedVideoLinks.add(vSrc);
+                const link = document.createElement('link');
+                link.rel = 'preload';
+                link.as = 'video';
+                link.href = vSrc;
+                document.head.appendChild(link);
+            }
+            const videoEl = getOrCreateCachedVideo(vSrc);
+            if (videoEl.readyState < 2) {
+                videoEl.preload = 'auto';
+                videoEl.load();
+            }
+        });
+        videoWarmupCancelToken = null;
+    };
+
+    if ('requestIdleCallback' in window) {
+        const id = window.requestIdleCallback(runWarmup, { timeout: 600 });
+        videoWarmupCancelToken = { type: 'idle', id };
+    } else {
+        const id = setTimeout(runWarmup, 180);
+        videoWarmupCancelToken = { type: 'timeout', id };
+    }
+}
+
+function resetVideoBtnState(btnElement) {
+    if (!btnElement) return;
+    btnElement.classList.remove('playing', 'loading');
+    btnElement.innerHTML = '▶';
+}
+
 function stopCurrentVideo() {
     if (currentPlayingVideo) {
         currentPlayingVideo.pause();
         currentPlayingVideo.onended = null;
-        currentPlayingVideo.removeAttribute('src');
-        currentPlayingVideo.load();
+        currentPlayingVideo.onwaiting = null;
+        currentPlayingVideo.onplaying = null;
+        currentPlayingVideo.oncanplay = null;
+        currentPlayingVideo.onerror = null;
+        try {
+            currentPlayingVideo.currentTime = 0;
+        } catch (e) {}
+        // キャッシュ再利用するため src は消さず、DOM からだけ切り離す
+        if (currentPlayingVideo.parentNode) {
+            currentPlayingVideo.parentNode.removeChild(currentPlayingVideo);
+        }
         currentPlayingVideo = null;
     }
     if (currentVideoItem) {
         const posterImg = currentVideoItem.querySelector('img.video-poster');
-        const activeVideo = currentVideoItem.querySelector('video.lazy-video');
-        if (activeVideo) activeVideo.remove();
         if (posterImg) posterImg.style.display = 'block';
         currentVideoItem = null;
     }
     if (currentVideoBtn) {
-        currentVideoBtn.classList.remove('playing');
-        currentVideoBtn.innerHTML = '▶';
+        resetVideoBtnState(currentVideoBtn);
         currentVideoBtn = null;
     }
 }
@@ -1218,7 +1322,7 @@ function toggleSnippet(audioSrc, btnElement, event) {
     if (event) event.stopPropagation();
     if (!audioSrc) return;
 
-    // 動画が再生中であれば停止・破棄
+    // 動画が再生中であれば停止
     stopCurrentVideo();
 
     if (currentAudio && currentAudioBtn === btnElement) {
@@ -1284,7 +1388,7 @@ function toggleSnippet(audioSrc, btnElement, event) {
     }, 20000);
 }
 
-// クリックされた時だけ <video> を生成・読み込みして枠内再生する
+// キャッシュ済み <video> を再利用して枠内再生＋読み込み中スピナー表示
 function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     if (event) event.stopPropagation();
     if (!videoSrc || !gridItem) return;
@@ -1302,37 +1406,78 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     }
     if (audioStopTimer) { clearTimeout(audioStopTimer); audioStopTimer = null; }
 
-    // 同じ動画が再生中なら停止・破棄して静止画へ戻す
+    // 同じ動画が再生中なら停止して静止画へ戻す
     if (currentVideoItem === gridItem && currentPlayingVideo) {
         stopCurrentVideo();
         return;
     }
 
-    // 別の動画が再生中なら先に停止・破棄
+    // 別の動画が再生中なら先に停止
     stopCurrentVideo();
 
     const posterImg = gridItem.querySelector('img.video-poster');
-    const videoEl = document.createElement('video');
-    videoEl.className = 'lazy-video';
-    videoEl.playsInline = true;
-    videoEl.preload = 'metadata';
+    const videoEl = getOrCreateCachedVideo(videoSrc);
+    videoEl.preload = 'auto';
     videoEl.muted = false;
     videoEl.volume = 1.0;
-    videoEl.src = videoSrc;
+
+    // 先頭から再生
+    try {
+        videoEl.currentTime = 0;
+    } catch (e) {}
 
     // オーディオボタンがあればその直前に挿入（z-index順を維持）
     const audioBtn = gridItem.querySelector('.audio-btn');
     gridItem.insertBefore(videoEl, audioBtn || null);
 
-    if (posterImg) posterImg.style.display = 'none';
-
     currentPlayingVideo = videoEl;
     currentVideoItem = gridItem;
     currentVideoBtn = btnElement;
-    btnElement.classList.add('playing');
-    btnElement.innerHTML = '■';
+
+    // まだ十分バッファされていない場合はスピナーを表示（静止画は裏に残して黒画面を防ぐ）
+    if (videoEl.readyState < 3) {
+        btnElement.classList.remove('playing');
+        btnElement.classList.add('loading');
+        btnElement.innerHTML = '';
+        if (posterImg) posterImg.style.display = 'block';
+    } else {
+        btnElement.classList.remove('loading');
+        btnElement.classList.add('playing');
+        btnElement.innerHTML = '■';
+        if (posterImg) posterImg.style.display = 'none';
+    }
+
+    videoEl.onwaiting = () => {
+        if (currentVideoBtn === btnElement) {
+            btnElement.classList.remove('playing');
+            btnElement.classList.add('loading');
+            btnElement.innerHTML = '';
+        }
+    };
+
+    videoEl.oncanplay = () => {
+        if (currentVideoItem === gridItem && currentPlayingVideo === videoEl) {
+            if (posterImg) posterImg.style.display = 'none';
+        }
+    };
+
+    videoEl.onplaying = () => {
+        if (currentVideoBtn === btnElement) {
+            btnElement.classList.remove('loading');
+            btnElement.classList.add('playing');
+            btnElement.innerHTML = '■';
+        }
+        if (posterImg && currentVideoItem === gridItem) {
+            posterImg.style.display = 'none';
+        }
+    };
 
     videoEl.onended = () => {
+        stopCurrentVideo();
+    };
+
+    videoEl.onerror = () => {
+        console.log("動画読み込みエラー:", videoSrc);
         stopCurrentVideo();
     };
 
@@ -1343,6 +1488,7 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
 }
 
 function stopAllMedia() {
+    cancelVideoWarmup();
     if (advanceTimer) {
         clearTimeout(advanceTimer);
         advanceTimer = null;
@@ -1997,6 +2143,9 @@ function renderQuestion() {
     if (currentQuestionIndex + 1 < QUESTIONS.length) {
         preloadNextQuestionImages(currentQuestionIndex + 1);
     }
+
+    // 現在表示中の質問にある動画だけをアイドル時に軽くウォームアップ
+    warmUpCurrentQuestionVideos(qData);
 }
 
 function updateLiveCardBackground() {
