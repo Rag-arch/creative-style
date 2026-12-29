@@ -1011,11 +1011,11 @@
 
             <div class="branch-grid">
                 <button class="btn-branch-square" onclick="selectRoute('visual')">
-                    <img src="./images/1空間.jpg" alt="空間と視覚の芸術" draggable="false">
+                    <img src="./images/1空間.jpg" alt="空間と視覚の芸術" draggable="false" decoding="async">
                     <span class="branch-text">イロ・カタチ</span>
                 </button>
                 <button class="btn-branch-square" onclick="selectRoute('time')">
-                    <img src="./images/2時間.jpg" alt="時間と展開の芸術" draggable="false">
+                    <img src="./images/2時間.jpg" alt="時間と展開の芸術" draggable="false" decoding="async">
                     <span class="branch-text">オト・コトバ</span>
                 </button>
             </div>
@@ -1151,34 +1151,75 @@ let currentAudio = null;
 let currentAudioBtn = null;
 let audioStopTimer = null;
 let currentPlayingVideo = null;
+let currentVideoItem = null;
 let currentVideoBtn = null;
 
 let currentRouteType = 'visual'; // 'visual', 'time'
 let activeDisplayTarget = 'visual'; // 'visual', 'time'
+let advanceTimer = null;
 
 // 全35問に対する回答を保存する配列（インデックス 0～34）
 let globalUserAnswers = new Array(35);
+
+// 静止画プリロードキャッシュ（動画は除外）
+const preloadedImages = new Set();
 
 function isVideoFile(url) {
     if (!url) return false;
     return url.match(/\.(mp4|webm|ogg|mov)($|\?)/i) !== null;
 }
 
+// 動画URLに対応する静止画ポスターパスを返す（例: ./video/Gb1美.mp4 -> ./images/Gb1美.jpg）
+function getVideoPosterSrc(itemData) {
+    if (itemData.poster) return itemData.poster;
+    const videoSrc = itemData.video || (isVideoFile(itemData.img) ? itemData.img : null);
+    if (!videoSrc) return itemData.img;
+    const fileName = videoSrc.split('/').pop().replace(/\.(mp4|webm|ogg|mov)(\?.*)?$/i, '.jpg');
+    return `./images/${fileName}`;
+}
+
+function preloadNextQuestionImages(nextIdx) {
+    const qData = QUESTIONS[nextIdx];
+    if (!qData) return;
+
+    qData.items.forEach(itemData => {
+        const src = isVideoFile(itemData.img) ? getVideoPosterSrc(itemData) : itemData.img;
+        if (!src || isVideoFile(src) || preloadedImages.has(src)) return;
+        preloadedImages.add(src);
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = src;
+    });
+}
+
+function stopCurrentVideo() {
+    if (currentPlayingVideo) {
+        currentPlayingVideo.pause();
+        currentPlayingVideo.onended = null;
+        currentPlayingVideo.removeAttribute('src');
+        currentPlayingVideo.load();
+        currentPlayingVideo = null;
+    }
+    if (currentVideoItem) {
+        const posterImg = currentVideoItem.querySelector('img.video-poster');
+        const activeVideo = currentVideoItem.querySelector('video.lazy-video');
+        if (activeVideo) activeVideo.remove();
+        if (posterImg) posterImg.style.display = 'block';
+        currentVideoItem = null;
+    }
+    if (currentVideoBtn) {
+        currentVideoBtn.classList.remove('playing');
+        currentVideoBtn.innerHTML = '▶';
+        currentVideoBtn = null;
+    }
+}
+
 function toggleSnippet(audioSrc, btnElement, event) {
     if (event) event.stopPropagation();
     if (!audioSrc) return;
 
-    // 動画が再生中であれば停止
-    if (currentPlayingVideo) {
-        currentPlayingVideo.pause();
-        currentPlayingVideo.currentTime = 0;
-        currentPlayingVideo = null;
-        if (currentVideoBtn) {
-            currentVideoBtn.classList.remove('playing');
-            currentVideoBtn.innerHTML = '▶';
-            currentVideoBtn = null;
-        }
-    }
+    // 動画が再生中であれば停止・破棄
+    stopCurrentVideo();
 
     if (currentAudio && currentAudioBtn === btnElement) {
         currentAudio.pause();
@@ -1243,9 +1284,10 @@ function toggleSnippet(audioSrc, btnElement, event) {
     }, 20000);
 }
 
-function toggleGridVideo(videoElement, btnElement, event) {
+// クリックされた時だけ <video> を生成・読み込みして枠内再生する
+function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     if (event) event.stopPropagation();
-    if (!videoElement) return;
+    if (!videoSrc || !gridItem) return;
 
     // 音声が再生中であれば停止
     if (currentAudio) {
@@ -1260,67 +1302,52 @@ function toggleGridVideo(videoElement, btnElement, event) {
     }
     if (audioStopTimer) { clearTimeout(audioStopTimer); audioStopTimer = null; }
 
-    if (currentPlayingVideo === videoElement) {
-        videoElement.pause();
-        videoElement.currentTime = 0;
-        currentPlayingVideo = null;
-        if (currentVideoBtn) {
-            currentVideoBtn.classList.remove('playing');
-            currentVideoBtn.innerHTML = '▶';
-            currentVideoBtn = null;
-        }
+    // 同じ動画が再生中なら停止・破棄して静止画へ戻す
+    if (currentVideoItem === gridItem && currentPlayingVideo) {
+        stopCurrentVideo();
         return;
     }
 
-    if (currentPlayingVideo) {
-        currentPlayingVideo.pause();
-        currentPlayingVideo.currentTime = 0;
-        if (currentVideoBtn) {
-            currentVideoBtn.classList.remove('playing');
-            currentVideoBtn.innerHTML = '▶';
-        }
-    }
+    // 別の動画が再生中なら先に停止・破棄
+    stopCurrentVideo();
 
-    currentPlayingVideo = videoElement;
+    const posterImg = gridItem.querySelector('img.video-poster');
+    const videoEl = document.createElement('video');
+    videoEl.className = 'lazy-video';
+    videoEl.playsInline = true;
+    videoEl.preload = 'metadata';
+    videoEl.muted = false;
+    videoEl.volume = 1.0;
+    videoEl.src = videoSrc;
+
+    // オーディオボタンがあればその直前に挿入（z-index順を維持）
+    const audioBtn = gridItem.querySelector('.audio-btn');
+    gridItem.insertBefore(videoEl, audioBtn || null);
+
+    if (posterImg) posterImg.style.display = 'none';
+
+    currentPlayingVideo = videoEl;
+    currentVideoItem = gridItem;
     currentVideoBtn = btnElement;
-    currentVideoBtn.classList.add('playing');
-    currentVideoBtn.innerHTML = '■';
+    btnElement.classList.add('playing');
+    btnElement.innerHTML = '■';
 
-    // ユーザー操作タイミングでミュート解除・音量確保し、枠内再生を維持
-    videoElement.muted = false;
-    videoElement.volume = 1.0;
-
-    videoElement.play().catch(e => {
-        console.log("動画再生エラー:", e);
-        if (currentVideoBtn) {
-            currentVideoBtn.classList.remove('playing');
-            currentVideoBtn.innerHTML = '▶';
-        }
-        currentPlayingVideo = null;
-        currentVideoBtn = null;
-    });
-
-    videoElement.onended = () => {
-        if (currentVideoBtn) {
-            currentVideoBtn.classList.remove('playing');
-            currentVideoBtn.innerHTML = '▶';
-        }
-        currentPlayingVideo = null;
-        currentVideoBtn = null;
+    videoEl.onended = () => {
+        stopCurrentVideo();
     };
+
+    videoEl.play().catch(e => {
+        console.log("動画再生エラー:", e);
+        stopCurrentVideo();
+    });
 }
 
 function stopAllMedia() {
-    if (currentPlayingVideo) {
-        currentPlayingVideo.pause();
-        currentPlayingVideo.currentTime = 0;
-        currentPlayingVideo = null;
+    if (advanceTimer) {
+        clearTimeout(advanceTimer);
+        advanceTimer = null;
     }
-    if (currentVideoBtn) {
-        currentVideoBtn.classList.remove('playing');
-        currentVideoBtn.innerHTML = '▶';
-        currentVideoBtn = null;
-    }
+    stopCurrentVideo();
     if (currentAudio) {
         currentAudio.pause();
         currentAudio.currentTime = 0;
@@ -1824,6 +1851,21 @@ function selectRoute(routeType) {
     showScreen('screen-quiz');
 }
 
+function updateSelectionBadges() {
+    const currentSelections = Array.isArray(userAnswers[currentQuestionIndex])
+        ? userAnswers[currentQuestionIndex]
+        : [];
+
+    document.querySelectorAll('#q-content-area .grid-item').forEach(el => {
+        const itemIndex = Number(el.getAttribute('data-item-index'));
+        const selectionIndex = currentSelections.indexOf(itemIndex);
+        el.classList.remove('selected', 'selected-1', 'selected-2');
+        if (selectionIndex > -1) {
+            el.classList.add('selected', `selected-${selectionIndex + 1}`);
+        }
+    });
+}
+
 function renderQuestion() {
     stopAllMedia();
 
@@ -1878,12 +1920,18 @@ function renderQuestion() {
             gridItem.classList.add(`selected-${selectionIndex + 1}`);
         }
 
-        let videoEl = null;
-        if (isVideoFile(itemData.img)) {
-            gridItem.innerHTML = `<video src="${itemData.img}" playsinline data-index="${itemIndex}"></video>`;
-            videoEl = gridItem.querySelector('video');
+        const videoSrc = itemData.video || (isVideoFile(itemData.img) ? itemData.img : null);
+        if (videoSrc) {
+            const posterSrc = getVideoPosterSrc(itemData);
+            const posterImg = document.createElement('img');
+            posterImg.className = 'video-poster';
+            posterImg.src = posterSrc;
+            posterImg.alt = itemData.label;
+            posterImg.draggable = false;
+            posterImg.decoding = 'async';
+            gridItem.appendChild(posterImg);
         } else {
-            gridItem.innerHTML = `<img src="${itemData.img}" alt="${itemData.label}" draggable="false">`;
+            gridItem.innerHTML = `<img src="${itemData.img}" alt="${itemData.label}" draggable="false" decoding="async">`;
         }
         
         if (itemData.audio) {
@@ -1895,13 +1943,12 @@ function renderQuestion() {
             gridItem.appendChild(audioBtn);
         }
 
-        const videoSrc = itemData.video || (isVideoFile(itemData.img) ? itemData.img : null);
-        if (videoSrc && videoEl) {
+        if (videoSrc) {
             const videoBtn = document.createElement('div');
             videoBtn.className = 'audio-btn';
             videoBtn.innerHTML = '▶';
             videoBtn.title = "動画を再生/停止";
-            videoBtn.onclick = (e) => toggleGridVideo(videoEl, videoBtn, e);
+            videoBtn.onclick = (e) => toggleGridVideo(videoSrc, gridItem, videoBtn, e);
             gridItem.appendChild(videoBtn);
         }
 
@@ -1912,7 +1959,6 @@ function renderQuestion() {
 
             requestAnimationFrame(() => {
                 const target = document.querySelector(`.grid-item[data-item-index="${itemIndex}"]`);
-
                 if (target) {
                     target.classList.remove('animate-spring');
                     void target.offsetWidth;
@@ -1945,6 +1991,11 @@ function renderQuestion() {
     } else {
         prevBtn.textContent = "一つ戻る";
         prevBtn.onclick = () => prevQuestion();
+    }
+
+    // 次の質問の静止画だけを先読み
+    if (currentQuestionIndex + 1 < QUESTIONS.length) {
+        preloadNextQuestionImages(currentQuestionIndex + 1);
     }
 }
 
@@ -1979,6 +2030,8 @@ function toggleGridItemSelection(itemIndex) {
     let currentSelections = userAnswers[currentQuestionIndex];
     if (!Array.isArray(currentSelections)) {
         currentSelections = [];
+    } else {
+        currentSelections = [...currentSelections];
     }
 
     const index = currentSelections.indexOf(itemIndex);
@@ -1999,10 +2052,16 @@ function toggleGridItemSelection(itemIndex) {
     globalUserAnswers[globalIdx] = currentSelections;
 
     updateLiveCardBackground();
-    renderQuestion();
+    updateProgressBar();
+    updateSelectionBadges();
+
+    if (advanceTimer) {
+        clearTimeout(advanceTimer);
+        advanceTimer = null;
+    }
 
     if (currentSelections.length === 2) {
-        setTimeout(() => {
+        advanceTimer = setTimeout(() => {
             if (currentQuestionIndex < QUESTIONS.length - 1) {
                 currentQuestionIndex++;
                 renderQuestion();
