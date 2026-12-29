@@ -1246,12 +1246,10 @@ function preloadAheadImages(startIdx) {
     const nextQ = QUESTIONS[startIdx];
     const afterNextQ = QUESTIONS[startIdx + 1];
 
-    // 直後の1問はすぐ先読み（上段4枚を優先）
     if (nextQ) {
         preloadQuestionImages(nextQ, 'high');
     }
 
-    // 2問先はアイドル時に先読み
     if (afterNextQ) {
         const runAfterNext = () => {
             preloadQuestionImages(afterNextQ, 'low');
@@ -2013,7 +2011,6 @@ function updateProgressBar() {
 
 function goToBranchScreen() {
     showScreen('screen-branch');
-    // 分岐画面表示中に両ルートのQ1を軽く先読み
     preloadQuestionImages(ALL_QUESTIONS[0], 'high');
     preloadQuestionImages(ALL_QUESTIONS[20], 'high');
 }
@@ -2040,7 +2037,6 @@ function selectRoute(routeType) {
         }
     }
 
-    // Q1を最優先で先読みしてから描画
     preloadQuestionImages(QUESTIONS[0], 'high');
     updateLiveCardBackground();
     renderQuestion();
@@ -2193,10 +2189,7 @@ function renderQuestion() {
         prevBtn.onclick = () => prevQuestion();
     }
 
-    // 次の質問（優先）＋2問先（アイドル時）の静止画を先読み
     preloadAheadImages(currentQuestionIndex + 1);
-
-    // 現在表示中の質問にある動画だけをアイドル時に軽くウォームアップ
     warmUpCurrentQuestionVideos(qData);
 }
 
@@ -2262,7 +2255,6 @@ function toggleGridItemSelection(itemIndex) {
     }
 
     if (currentSelections.length === 2) {
-        // 2つ選んだ瞬間に次問の静止画を念押しで先読み
         if (currentQuestionIndex + 1 < QUESTIONS.length) {
             preloadQuestionImages(QUESTIONS[currentQuestionIndex + 1], 'high');
         }
@@ -2742,6 +2734,3 @@ function restart() {
 
 </body>
 </html>
-```[cite: 5]
-
-もし通信環境やサーバー側でまだ体感差が出るようであれば、画像ファイル自体のリサイズ（1辺800px前後・JPEG品質80%程度）と、動画のビットレート調整（720p・先頭キーフレーム間隔短縮）を合わせるとさらに軽快になります。[cite: 5]
