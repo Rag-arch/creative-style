@@ -92,7 +92,7 @@
         .screen {
             display: none;
             opacity: 0;
-            transition: opacity 0.3s ease;
+            transition: opacity 0.2s ease;
         }
 
         .screen.active {
@@ -434,6 +434,7 @@
             grid-template-columns: repeat(4, 1fr);
             gap: 12px 8px;
             margin-bottom: 0.5rem;
+            contain: layout style;
         }
 
         .grid-cell {
@@ -449,8 +450,9 @@
             cursor: pointer;
             position: relative;
             overflow: hidden;
-            background: #f0f0f0;
+            background: #f3f3f3;
             border-radius: 0;
+            contain: layout style paint;
             transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.2s, box-shadow 0.2s;
         }
 
@@ -1029,11 +1031,11 @@
 
             <div class="branch-grid">
                 <button class="btn-branch-square" onclick="selectRoute('visual')">
-                    <img src="./images/1空間.jpg" alt="空間と視覚の芸術" draggable="false" decoding="async">
+                    <img src="./images/1空間.jpg" alt="空間と視覚の芸術" draggable="false" decoding="async" fetchpriority="high">
                     <span class="branch-text">イロ・カタチ</span>
                 </button>
                 <button class="btn-branch-square" onclick="selectRoute('time')">
-                    <img src="./images/2時間.jpg" alt="時間と展開の芸術" draggable="false" decoding="async">
+                    <img src="./images/2時間.jpg" alt="時間と展開の芸術" draggable="false" decoding="async" fetchpriority="high">
                     <span class="branch-text">オト・コトバ</span>
                 </button>
             </div>
@@ -1176,12 +1178,14 @@ let currentRouteType = 'visual'; // 'visual', 'time'
 let activeDisplayTarget = 'visual'; // 'visual', 'time'
 let advanceTimer = null;
 let videoWarmupCancelToken = null;
+let imagePreloadCancelToken = null;
 
 // 全35問に対する回答を保存する配列（インデックス 0～34）
 let globalUserAnswers = new Array(35);
 
 // 静止画プリロードキャッシュ（動画は除外）
 const preloadedImages = new Set();
+const imageElementCache = new Map();
 
 // 現質問の動画ウォームアップ用キャッシュ（<video>再利用＋先読み）
 const videoElementCache = new Map();
@@ -1201,18 +1205,66 @@ function getVideoPosterSrc(itemData) {
     return `./images/${fileName}`;
 }
 
-function preloadNextQuestionImages(nextIdx) {
-    const qData = QUESTIONS[nextIdx];
-    if (!qData) return;
+function getImageSrcForItem(itemData) {
+    return isVideoFile(itemData.img) ? getVideoPosterSrc(itemData) : itemData.img;
+}
 
-    qData.items.forEach(itemData => {
-        const src = isVideoFile(itemData.img) ? getVideoPosterSrc(itemData) : itemData.img;
-        if (!src || isVideoFile(src) || preloadedImages.has(src)) return;
-        preloadedImages.add(src);
-        const img = new Image();
-        img.decoding = 'async';
-        img.src = src;
+function preloadSingleImage(src, priority = 'auto') {
+    if (!src || isVideoFile(src) || preloadedImages.has(src)) return;
+    preloadedImages.add(src);
+    const img = new Image();
+    img.decoding = 'async';
+    if ('fetchPriority' in img) {
+        img.fetchPriority = priority;
+    }
+    img.src = src;
+    imageElementCache.set(src, img);
+}
+
+function cancelImagePreload() {
+    if (imagePreloadCancelToken !== null) {
+        if ('cancelIdleCallback' in window && imagePreloadCancelToken.type === 'idle') {
+            window.cancelIdleCallback(imagePreloadCancelToken.id);
+        } else {
+            clearTimeout(imagePreloadCancelToken.id);
+        }
+        imagePreloadCancelToken = null;
+    }
+}
+
+function preloadQuestionImages(qData, priority = 'low') {
+    if (!qData || !Array.isArray(qData.items)) return;
+    qData.items.forEach((itemData, idx) => {
+        const src = getImageSrcForItem(itemData);
+        const itemPriority = (priority === 'high' && idx < 4) ? 'high' : priority;
+        preloadSingleImage(src, itemPriority);
     });
+}
+
+function preloadAheadImages(startIdx) {
+    cancelImagePreload();
+    const nextQ = QUESTIONS[startIdx];
+    const afterNextQ = QUESTIONS[startIdx + 1];
+
+    // 直後の1問はすぐ先読み（上段4枚を優先）
+    if (nextQ) {
+        preloadQuestionImages(nextQ, 'high');
+    }
+
+    // 2問先はアイドル時に先読み
+    if (afterNextQ) {
+        const runAfterNext = () => {
+            preloadQuestionImages(afterNextQ, 'low');
+            imagePreloadCancelToken = null;
+        };
+        if ('requestIdleCallback' in window) {
+            const id = window.requestIdleCallback(runAfterNext, { timeout: 500 });
+            imagePreloadCancelToken = { type: 'idle', id };
+        } else {
+            const id = setTimeout(runAfterNext, 140);
+            imagePreloadCancelToken = { type: 'timeout', id };
+        }
+    }
 }
 
 // <video> を取得または作成（再利用で再生開始を高速化）
@@ -1223,7 +1275,7 @@ function getOrCreateCachedVideo(videoSrc) {
         videoEl.className = 'lazy-video';
         videoEl.playsInline = true;
         videoEl.setAttribute('playsinline', '');
-        videoEl.preload = 'auto';
+        videoEl.preload = 'metadata';
         videoEl.muted = true;
         videoEl.src = videoSrc;
         videoElementCache.set(videoSrc, videoEl);
@@ -1276,10 +1328,10 @@ function warmUpCurrentQuestionVideos(qData) {
     };
 
     if ('requestIdleCallback' in window) {
-        const id = window.requestIdleCallback(runWarmup, { timeout: 600 });
+        const id = window.requestIdleCallback(runWarmup, { timeout: 900 });
         videoWarmupCancelToken = { type: 'idle', id };
     } else {
-        const id = setTimeout(runWarmup, 180);
+        const id = setTimeout(runWarmup, 260);
         videoWarmupCancelToken = { type: 'timeout', id };
     }
 }
@@ -1301,7 +1353,6 @@ function stopCurrentVideo() {
         try {
             currentPlayingVideo.currentTime = 0;
         } catch (e) {}
-        // キャッシュ再利用するため src は消さず、DOM からだけ切り離す
         if (currentPlayingVideo.parentNode) {
             currentPlayingVideo.parentNode.removeChild(currentPlayingVideo);
         }
@@ -1322,7 +1373,6 @@ function toggleSnippet(audioSrc, btnElement, event) {
     if (event) event.stopPropagation();
     if (!audioSrc) return;
 
-    // 動画が再生中であれば停止
     stopCurrentVideo();
 
     if (currentAudio && currentAudioBtn === btnElement) {
@@ -1393,7 +1443,6 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     if (event) event.stopPropagation();
     if (!videoSrc || !gridItem) return;
 
-    // 音声が再生中であれば停止
     if (currentAudio) {
         currentAudio.pause();
         currentAudio.currentTime = 0;
@@ -1406,13 +1455,11 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     }
     if (audioStopTimer) { clearTimeout(audioStopTimer); audioStopTimer = null; }
 
-    // 同じ動画が再生中なら停止して静止画へ戻す
     if (currentVideoItem === gridItem && currentPlayingVideo) {
         stopCurrentVideo();
         return;
     }
 
-    // 別の動画が再生中なら先に停止
     stopCurrentVideo();
 
     const posterImg = gridItem.querySelector('img.video-poster');
@@ -1421,12 +1468,10 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     videoEl.muted = false;
     videoEl.volume = 1.0;
 
-    // 先頭から再生
     try {
         videoEl.currentTime = 0;
     } catch (e) {}
 
-    // オーディオボタンがあればその直前に挿入（z-index順を維持）
     const audioBtn = gridItem.querySelector('.audio-btn');
     gridItem.insertBefore(videoEl, audioBtn || null);
 
@@ -1434,7 +1479,6 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
     currentVideoItem = gridItem;
     currentVideoBtn = btnElement;
 
-    // まだ十分バッファされていない場合はスピナーを表示（静止画は裏に残して黒画面を防ぐ）
     if (videoEl.readyState < 3) {
         btnElement.classList.remove('playing');
         btnElement.classList.add('loading');
@@ -1489,6 +1533,7 @@ function toggleGridVideo(videoSrc, gridItem, btnElement, event) {
 
 function stopAllMedia() {
     cancelVideoWarmup();
+    cancelImagePreload();
     if (advanceTimer) {
         clearTimeout(advanceTimer);
         advanceTimer = null;
@@ -1968,6 +2013,9 @@ function updateProgressBar() {
 
 function goToBranchScreen() {
     showScreen('screen-branch');
+    // 分岐画面表示中に両ルートのQ1を軽く先読み
+    preloadQuestionImages(ALL_QUESTIONS[0], 'high');
+    preloadQuestionImages(ALL_QUESTIONS[20], 'high');
 }
 
 function selectRoute(routeType) {
@@ -1992,6 +2040,8 @@ function selectRoute(routeType) {
         }
     }
 
+    // Q1を最優先で先読みしてから描画
+    preloadQuestionImages(QUESTIONS[0], 'high');
     updateLiveCardBackground();
     renderQuestion();
     showScreen('screen-quiz');
@@ -2021,12 +2071,12 @@ function renderQuestion() {
     updateProgressBar();
 
     const contentArea = document.getElementById('q-content-area');
-    contentArea.innerHTML = '';
+    const frag = document.createDocumentFragment();
 
     const instruction = document.createElement('div');
     instruction.className = 'grid-instruction';
     instruction.textContent = "画像の中から2つ選んでください（選んだ順番に1位、2位表示）";
-    contentArea.appendChild(instruction);
+    frag.appendChild(instruction);
 
     const subInstruction = document.createElement('div');
     subInstruction.className = 'grid-sub-instruction';
@@ -2042,7 +2092,7 @@ function renderQuestion() {
     } else {
         subInstruction.textContent = "※問題内の画像はAI生成画像です。";
     }
-    contentArea.appendChild(subInstruction);
+    frag.appendChild(subInstruction);
 
     const optionsGrid = document.createElement('div');
     optionsGrid.className = 'options-grid';
@@ -2067,18 +2117,20 @@ function renderQuestion() {
         }
 
         const videoSrc = itemData.video || (isVideoFile(itemData.img) ? itemData.img : null);
+        const imgSrc = getImageSrcForItem(itemData);
+
+        const imgEl = document.createElement('img');
         if (videoSrc) {
-            const posterSrc = getVideoPosterSrc(itemData);
-            const posterImg = document.createElement('img');
-            posterImg.className = 'video-poster';
-            posterImg.src = posterSrc;
-            posterImg.alt = itemData.label;
-            posterImg.draggable = false;
-            posterImg.decoding = 'async';
-            gridItem.appendChild(posterImg);
-        } else {
-            gridItem.innerHTML = `<img src="${itemData.img}" alt="${itemData.label}" draggable="false" decoding="async">`;
+            imgEl.className = 'video-poster';
         }
+        imgEl.src = imgSrc;
+        imgEl.alt = itemData.label;
+        imgEl.draggable = false;
+        imgEl.decoding = itemIndex < 4 ? 'sync' : 'async';
+        if ('fetchPriority' in imgEl) {
+            imgEl.fetchPriority = itemIndex < 4 ? 'high' : 'auto';
+        }
+        gridItem.appendChild(imgEl);
         
         if (itemData.audio) {
             const audioBtn = document.createElement('div');
@@ -2128,7 +2180,9 @@ function renderQuestion() {
 
         optionsGrid.appendChild(gridCell);
     });
-    contentArea.appendChild(optionsGrid);
+    frag.appendChild(optionsGrid);
+
+    contentArea.replaceChildren(frag);
 
     const prevBtn = document.getElementById('btn-prev-q');
     if (currentQuestionIndex === 0) {
@@ -2139,10 +2193,8 @@ function renderQuestion() {
         prevBtn.onclick = () => prevQuestion();
     }
 
-    // 次の質問の静止画だけを先読み
-    if (currentQuestionIndex + 1 < QUESTIONS.length) {
-        preloadNextQuestionImages(currentQuestionIndex + 1);
-    }
+    // 次の質問（優先）＋2問先（アイドル時）の静止画を先読み
+    preloadAheadImages(currentQuestionIndex + 1);
 
     // 現在表示中の質問にある動画だけをアイドル時に軽くウォームアップ
     warmUpCurrentQuestionVideos(qData);
@@ -2210,6 +2262,10 @@ function toggleGridItemSelection(itemIndex) {
     }
 
     if (currentSelections.length === 2) {
+        // 2つ選んだ瞬間に次問の静止画を念押しで先読み
+        if (currentQuestionIndex + 1 < QUESTIONS.length) {
+            preloadQuestionImages(QUESTIONS[currentQuestionIndex + 1], 'high');
+        }
         advanceTimer = setTimeout(() => {
             if (currentQuestionIndex < QUESTIONS.length - 1) {
                 currentQuestionIndex++;
@@ -2396,7 +2452,6 @@ function renderResultCard(targetRoute) {
     const watermarkEl = document.getElementById('res-watermark');
     resultCard.classList.remove('white-frame', 'gold-frame');
 
-    // ルートごとのフレームカラーとサブタイトルの切り替え
     if (targetRoute === 'time') {
         resultCard.classList.add('white-frame');
         document.getElementById('res-app-subtitle').textContent = "512 TYPES ｜ オト・コトバ";
@@ -2404,7 +2459,6 @@ function renderResultCard(targetRoute) {
         document.getElementById('res-app-subtitle').textContent = "512 TYPES ｜ イロ・カタチ";
     }
 
-    // メディウム（8種）ごとの透かし画像切り替え
     if (watermarkEl) {
         const watermarkUrl = WATERMARK_MEDIUM[finalMedium];
         watermarkEl.style.backgroundImage = watermarkUrl ? `url('${watermarkUrl}')` : "none";
@@ -2434,7 +2488,6 @@ function renderResultCard(targetRoute) {
     const dataS = DATA_STYLE[finalStyle];
     const dataMed = DATA_MEDIUM[finalMedium];
     
-    // [PURPOSE]、[STYLE] [MEDIUM] の3軸連結
     document.getElementById('res-catchphrase').textContent = `${dataP.catchPhrase}、${dataS.catchPhrase} ${dataMed.catchPhrase}`;
 
     const resImg = document.getElementById('res-image');
@@ -2689,3 +2742,6 @@ function restart() {
 
 </body>
 </html>
+```[cite: 5]
+
+もし通信環境やサーバー側でまだ体感差が出るようであれば、画像ファイル自体のリサイズ（1辺800px前後・JPEG品質80%程度）と、動画のビットレート調整（720p・先頭キーフレーム間隔短縮）を合わせるとさらに軽快になります。[cite: 5]
